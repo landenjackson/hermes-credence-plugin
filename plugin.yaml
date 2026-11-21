@@ -23,3 +23,5 @@ provides_tools:
   - credence_status
   - credence_promote
   - credence_demote
+desktop_surface: desktop/plugin.js
+dashboard_api: dashboard/plugin_api.py

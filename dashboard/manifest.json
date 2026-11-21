@@ -1,0 +1,8 @@
+{
+  "name": "credence",
+  "label": "Credence",
+  "description": "Per-human trust for multi-user deployments: identities, effective levels and strikes at a glance.",
+  "icon": "Shield",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}
