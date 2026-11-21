@@ -275,16 +275,21 @@ def snapshot() -> dict[str, Any]:
             " FROM identities ORDER BY level DESC, user_key"
         ).fetchall()
         sessions = conn.execute("SELECT COUNT(*) FROM session_map").fetchone()[0]
+    identities = []
+    for r in ident:
+        # Effective level is owner-aware: the stored row is the granted level,
+        # but a config Owner reads as Owner regardless (and local platform too).
+        eff = level_of(r[0])
+        identities.append({
+            "user_key": r[0], "platform": r[1],
+            "stored_level": int(r[2]),
+            "effective_level": eff,
+            "level_name": LEVEL_NAMES.get(eff, str(eff)),
+            "strikes": int(r[3]),
+            "first_seen": r[4], "updated": r[5],
+        })
     return {
         "levels": LEVEL_NAMES,
-        "identities": [
-            {
-                "user_key": r[0], "platform": r[1],
-                "level_name": LEVEL_NAMES.get(int(r[2]), str(r[2])),
-                "level": int(r[2]), "strikes": int(r[3]),
-                "first_seen": r[4], "updated": r[5],
-            }
-            for r in ident
-        ],
+        "identities": identities,
         "mapped_sessions": int(sessions),
     }
