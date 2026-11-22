@@ -1,6 +1,6 @@
 name: credence
 repo: https://github.com/landenjackson/hermes-credence-plugin
-sha: 91eb04b25b7914d507e8f6979bce1704b0370ae9
+sha: 4dac9ba1227183ee030853bd03a17caa01b865cd
 description: >-
   Per-human trust for multi-user Hermes deployments. Every platform user starts as a
   Stranger whose tool calls are limited to read-only lookups; capability is granted to a
