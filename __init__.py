@@ -10,13 +10,11 @@ Levels
                   local platform. Everything, and the only identity that can
                   promote or demote.
 
-Identity is resolved in two steps, because Hermes tool hooks carry session
-coordinates but not platform users:
-
-  post_gateway_admission(session_key, platform, source, ...)
-      -> records session_key -> (platform, user_key) in a session map
-  pre_tool_call(tool_name, args, session_id=..., ...)
-      -> session_id IS the gateway session_key; resolve -> user -> level -> gate
+Identity is resolved from the task-local session context
+(gateway.session_context): CLI/TUI/Desktop/api_server surfaces are the machine
+Owner; messaging platforms resolve to <platform>:<user_id> and are gated by
+level from the store. post_gateway_admission registers new identities so
+credence_status shows them before their first tool call.
 
 Storage: SQLite under plugin-data/credence/. No network, no LLM calls.
 Disclosure is in README.md — read it before submitting anywhere.

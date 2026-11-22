@@ -16,10 +16,10 @@ serves*.
 
 | Level | Name | Who | Capability |
 |---|---|---|---|
-| 0 | **Stranger** | unknown platform user | read-only: web_search, web_extract, status |
+| 0 | **Stranger** | unknown platform user | read-only: web_search, web_extract, credence_status |
 | 1 | **Acquaintance** | seen before | general tools |
-| 2 | **Verified** | promoted by Owner | effect-capable tools (write, exec, cron) |
-| 3 | **Owner** | configured in config.yaml, or the local platform | everything + promote/demote |
+| 2 | **Verified** | promoted by Owner | effect tools: `write_file`, `patch`, `execute_code`, `terminal`, `delegate_task`, `send_message`, `cronjob_manage`, `skill_manage`, `browser_*`, `mcp_*`, `kanban_*` — **unknown tools also default here** (fail-safe) |
+| 3 | **Owner** | `credence.owner_platform_user` (comma-separated keys OK — hashed user id or numeric chat id), or the local keyboard | everything + promote/demote |
 
 Escalation is **Owner-only**. There is no self-service path to Verified.
 Demotion: two denied approvals drop one level (never below Stranger).
@@ -31,14 +31,20 @@ Demotion: two denied approvals drop one level (never below Stranger).
 Hermes tool hooks carry session coordinates but not platform users, so credence
 bridges two hooks:
 
-1. **`post_gateway_admission`** — fires on every admitted inbound message with
-   `session_key` + `platform` + `source`. Credence records
-   `session_key → (platform, user_key)`.
-2. **`pre_tool_call`** — fires on every tool call with `session_id`. Credence
-   resolves the calling session to its user, looks up the level, and gates.
+1. **`pre_tool_call`** — reads the caller from the **task-local session
+   context** (`gateway.session_context.get_session_env`): `HERMES_SESSION_KEY`,
+   `HERMES_SESSION_PLATFORM`, `HERMES_SESSION_SOURCE`,
+   `HERMES_SESSION_USER_ID`/`ACTOR_ID`/`CHAT_ID`.
+2. **CLI/TUI/Desktop/api_server** surfaces are the machine **Owner** (the human
+   at the keyboard). Messaging platforms resolve to `<platform>:<user_id>`
+   (falling back to actor id, then chat id) and are gated by level from the
+   store; every key the session offers is tried against the Owner config.
+3. **`post_gateway_admission`** registers a messaging identity the first time
+   it appears, so `credence_status` shows it before its first tool call.
 
-The gateway `session_key` **is** the `session_id` tool hooks receive, so the two
-compose without touching Hermes core.
+The session context is bound per turn by Hermes core (`set_session_vars`);
+`session_key` and `session_id` are different id spaces and credence never
+compares them.
 
 ---
 
@@ -52,9 +58,11 @@ Set the Owner (the one identity that can promote):
 
 ```bash
 hermes config set credence.owner_platform_user "telegram:12345678"
+# comma-separated keys are accepted — e.g. hashed user id AND numeric chat id:
+# hermes config set credence.owner_platform_user "telegram:h:ab12cd34,telegram:12345678"
 ```
 
-Users on the `local` platform (you at the keyboard) are always Owner.
+CLI/TUI/Desktop sessions (you at the keyboard) are always Owner.
 Everyone else starts as a Stranger the first time they message the agent.
 
 ---
@@ -79,12 +87,12 @@ trust system that can promote itself is not a trust system.
   credence error blocks the call with an explicit message rather than allowing it.
 - Three tools: `credence_status` (read), `credence_promote` / `credence_demote`
   (Owner only).
-- Local SQLite at `plugin-data/credence/credence.db`: identity levels, strike
-  counts, and a `session_key → user_key` map. No network. No LLM calls. No
-  telemetry. No prompt content is stored — only platform user keys and levels.
-- Reads `config.yaml` only for `credence.owner_platform_user`.
+- Local SQLite at `plugin-data/credence/credence.db`: identity levels and
+  strike counts only. No network. No LLM calls. No telemetry. No prompt
+  content is stored — only platform user keys and levels.
+- Reads the Owner via `ctx.get_config("owner_platform_user")` only — the value stored at `plugins.entries.credence.settings.owner_platform_user` by `hermes config set credence.owner_platform_user <key>`.
 - `credence_promote`/`credence_demote` resolve the caller through the same
-  session mapping the gate uses; a Stranger cannot promote themselves by asking
+  session context the gate uses; a Stranger cannot promote themselves by asking
   the model.
 
 ---
@@ -92,8 +100,6 @@ trust system that can promote itself is not a trust system.
 ## Not covered (honest list)
 
 - No per-tool fine-grained ACLs (four levels, not per-tool rules)
-- Strikes on denied approvals are recorded only if the deployment surfaces
-  `post_approval_response` to credence (not wired in MVP)
 - No Desktop page or dashboard tab
 - No multi-profile sync — one store per HERMES_HOME
 - Platform adapters that populate neither `user_id` nor `chat_id` in `source`

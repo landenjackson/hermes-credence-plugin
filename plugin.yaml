@@ -8,7 +8,7 @@ requires_hermes: ">=0.23.0"
 author: Landen Jackson
 homepage: https://github.com/landenjackson/hermes-credence-plugin
 license: MIT
-description: "Per-human trust for multi-user Hermes deployments. Every platform user starts as a Stranger with read-only tools; capability is granted to a verified identity, never to a route. Levels: Stranger < Acquaintance < Verified < Owner. Owner promotes and demotes; two denied approvals drop a level."
+description: "Per-human trust for multi-user Hermes deployments. Every platform user starts as a Stranger with read-only tools; capability is granted to a verified identity, never to a route. Identity comes from the task-local session context (CLI/TUI/Desktop are the machine Owner). Unknown tools default to Verified, so a Stranger can never touch an unclassified tool. Owner promotes and demotes; two denied approvals drop a level."
 tags: [trust, security, multi-user, identity, permissions]
 config_schema:
   owner_platform_user:
