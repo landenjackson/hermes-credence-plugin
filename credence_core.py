@@ -14,7 +14,6 @@ from typing import Any, Optional
 
 from gateway.session_context import (
     get_session_env,
-    session_is_messaging_surface,
 )
 
 # ---------------------------------------------------------------- levels
@@ -115,8 +114,10 @@ def _now() -> str:
 def owner_platform_user() -> str:
     """Owner identity key via ctx.get_config ONLY (the sanctioned read).
 
-    Stored by `hermes config set credence.owner_platform_user <key>` under
-    plugins.entries.credence.settings.owner_platform_user.
+    Stored by `hermes config set plugins.entries.credence.settings.owner_platform_user <key>`
+    under plugins.entries.credence.settings.owner_platform_user.
+    In the dashboard process there is no plugin ctx, so the same value is read
+    from config.yaml directly (the raw-yaml fallback the trust page relies on).
     """
     ctx = get_ctx()
     if ctx is not None:
@@ -128,6 +129,21 @@ def owner_platform_user() -> str:
                     return str(v)
             except Exception:
                 pass
+    # Raw-yaml fallback (dashboard process: no plugin ctx). Reads the same
+    # settings key the gateway's ctx.get_config resolves, nothing else.
+    try:
+        from hermes_constants import get_hermes_home
+        import hermes_yaml
+
+        cfg_path = Path(get_hermes_home()) / "config.yaml"
+        if cfg_path.is_file():
+            cfg = hermes_yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            v = (((cfg.get("plugins") or {}).get("entries") or {})
+                 .get("credence") or {}).get("settings", {}).get("owner_platform_user")
+            if v:
+                return str(v)
+    except Exception:
+        pass
     return ""
 
 
@@ -152,37 +168,61 @@ def is_owner(user_key: Optional[str], candidates: Optional[list[str]] = None) ->
 
 # ------------------------------------------------------- caller resolution
 
+# Owner-by-keyboard surfaces: a human physically sits at these. Everything
+# else (webhook, cron, api_server, gateway relay, the Bighelp local surface)
+# is a platform caller and is gated by level — never the machine Owner.
+# (Review 2026-12-22, item 2.)
+_OWNER_LOCAL_SURFACES = frozenset({"cli", "tui", "desktop"})
+# The chat ID counts as an Owner coordinate only in direct messages: in a
+# group chat a listed group ID would make every member the Owner.
+# (Review 2026-12-22, item 3.)
+_DM_CHAT_TYPES = frozenset({"dm", "direct", "direct_message", "direct_messages"})
+
+
 def resolve_caller() -> dict[str, Any]:
     """Who is calling, from the task-local session context.
 
     Returns {user_key, platform, source, local, candidates}.
-    CLI/TUI/Desktop/api_server (non-messaging surfaces) resolve to the machine
-    owner ("local"). Messaging platforms resolve to <platform>:<user_id> with a
-    fallback chain (actor id, then chat id); `candidates` lists every key the
-    session offers for the same human so Owner matching can accept any of them.
-    Unresolvable messaging callers get user_key=None — fail closed to Stranger.
+    Only CLI, TUI and Desktop surfaces resolve to the machine Owner ("local")
+    — the surfaces a human physically sits at. Webhooks, scheduled jobs,
+    api_server, the gateway relay and the Bighelp local surface are platform
+    callers: they resolve as messaging identities or fail closed to Stranger,
+    and they can never promote or demote. (Review 2026-12-22, item 2.)
+    Messaging platforms resolve to <platform>:<user_id> with a fallback chain
+    (actor id, then chat id — the chat ID only in direct messages, so a
+    listed group ID can never make a group's members the owner; review
+    2026-12-22, item 3). `candidates` lists every key the session offers for
+    the same human so Owner matching can accept any of them. Unresolvable
+    messaging callers get user_key=None — fail closed to Stranger.
     """
     platform = (get_session_env("HERMES_SESSION_PLATFORM") or "").strip().lower()
     source = (get_session_env("HERMES_SESSION_SOURCE") or "").strip().lower()
     uid = (get_session_env("HERMES_SESSION_USER_ID")
            or get_session_env("HERMES_SESSION_ACTOR_ID") or "").strip()
     chat = get_session_env("HERMES_SESSION_CHAT_ID").strip()
+    chat_type = (get_session_env("HERMES_SESSION_CHAT_TYPE") or "").strip().lower()
 
-    if not session_is_messaging_surface():
+    surface = source or platform
+    if surface in _OWNER_LOCAL_SURFACES:
         return {"user_key": "local", "platform": platform or source or "local",
                 "source": source or "local", "local": True, "candidates": ["local"]}
 
     candidates: list[str] = []
-    for v in (uid, chat):
-        if v:
-            k = f"{platform}:{v}"
-            if platform and k not in candidates:
-                candidates.append(k)
+    if uid and platform:
+        k = f"{platform}:{uid}"
+        if k not in candidates:
+            candidates.append(k)
+    # The chat ID is a DM coordinate: in a group chat a listed group ID would
+    # make every member the Owner, so it counts only in direct messages.
+    if chat and platform and chat_type in _DM_CHAT_TYPES:
+        k = f"{platform}:{chat}"
+        if k not in candidates:
+            candidates.append(k)
     if candidates:
         return {"user_key": candidates[0], "platform": platform,
                 "source": source, "local": False, "candidates": candidates}
 
-    # Messaging surface with no resolvable identity: fail closed.
+    # Non-owner surface with no resolvable identity: fail closed.
     return {"user_key": None, "platform": platform, "source": source,
             "local": False, "candidates": []}
 

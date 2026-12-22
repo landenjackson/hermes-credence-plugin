@@ -41,13 +41,39 @@ def _fresh_store():
 
 
 class FakeCtx:
-    """Minimal ctx: only get_config — the sanctioned Owner read."""
+    """Minimal ctx: get_config plus the registration surface register() needs.
+
+    Built to go through the plugin's real register(ctx) — the path Hermes
+    uses — so a context the plugin sets up by hand (tools.set_ctx without
+    credence_core.set_ctx) cannot hide from the test. (Review 2026-12-22, item 1.)
+    """
 
     def __init__(self, owner: str):
         self._owner = owner
+        self.registered_tools: list[str] = []
+        self.registered_hooks: list[str] = []
 
     def get_config(self, key: str):
         return self._owner if key == "owner_platform_user" else None
+
+    def register_hook(self, name, handler):
+        self.registered_hooks.append(name)
+
+    def register_tool(self, *, name, toolset, schema, handler, **kwargs):
+        self.registered_tools.append(name)
+
+
+_plugin_pkg = importlib.import_module("hermes-credence-plugin")
+
+
+def register_plugin(ctx):
+    """Run the plugin's real register(ctx) against a fresh temp store."""
+    _fresh_store()
+    _plugin_pkg.register(ctx)
+
+
+def _restore_store():
+    set_db_path(Path(tempfile.mkdtemp()) / "credence-test.db")
 
 
 class TestTiers(unittest.TestCase):
@@ -75,9 +101,12 @@ class TestTiers(unittest.TestCase):
 
 
 class TestOwnerConfig(unittest.TestCase):
-    def test_owner_via_ctx_get_config_only(self):
-        _fresh_store()
-        cc.set_ctx(FakeCtx("telegram:5393795759"))
+    def test_owner_via_register_sets_both_contexts(self):
+        """The review's item 1, pinned: register(ctx) must set BOTH context
+        holders — the owner lookup reads credence_core's ctx, and a plugin
+        that sets only tools' ctx would treat the Owner as a Stranger."""
+        register_plugin(FakeCtx("telegram:5393795759"))
+        self.assertIsNotNone(cc.get_ctx(), "register must set credence_core's ctx")
         # unregistered identity, but it IS the configured owner
         self.assertEqual(level_of("telegram:5393795759"), OWNER)
         self.assertIsNone(gate("terminal", level_of("telegram:5393795759")))
@@ -100,17 +129,17 @@ class TestGatewayTurnE2E(unittest.TestCase):
     STRANGER_USER = "h:ffff1111"
 
     def setUp(self):
-        _fresh_store()
-        cc.set_ctx(FakeCtx(f"telegram:{self.OWNER_CHAT}"))
+        register_plugin(FakeCtx(f"telegram:{self.OWNER_CHAT}"))
 
-    def _bind_session(self, chat_id, user_id=None, platform="telegram"):
+    def _bind_session(self, chat_id, user_id=None, platform="telegram",
+                      chat_type="dm"):
         """Bind a REAL gateway session context, the way gateway/run.py does."""
         try:
             from gateway.session_context import set_session_vars
         except ImportError:
             self.skipTest("gateway.session_context not importable here")
         return set_session_vars(
-            platform=platform, source="", chat_id=chat_id,
+            platform=platform, source="", chat_id=chat_id, chat_type=chat_type,
             user_id=user_id if user_id is not None else self.STRANGER_USER,
             session_key=self.SESSION_KEY, session_id=self.SESSION_ID,
             actor_id=user_id, async_delivery=True,
@@ -166,6 +195,71 @@ class TestGatewayTurnE2E(unittest.TestCase):
             hook = credence_hooks.on_pre_tool_call
             self.assertIsNone(hook("terminal", {}), "desktop = local owner")
             self.assertIsNone(hook("execute_code", {}))
+        finally:
+            from gateway.session_context import clear_session_vars
+            clear_session_vars(tokens)
+
+    def test_webhook_is_never_the_owner(self):
+        """Review item 2, pinned: non-messaging surfaces (webhook, scheduled
+        jobs, api_server, the local relay) are platform callers — they can
+        never inherit the machine-Owner shortcut, even with the Owner's own
+        chat ID in the session."""
+        try:
+            from gateway.session_context import set_session_vars
+        except ImportError:
+            self.skipTest("gateway.session_context not importable here")
+        for platform, source in (("webhook", "webhook"), ("local", "local"),
+                                 ("", "cron"), ("api_server", "api_server")):
+            tokens = set_session_vars(
+                platform=platform, source=source, chat_id=self.OWNER_CHAT,
+                user_id="h:ffff1111", chat_type="dm",
+                session_key="agent:main:x:yz", session_id=self.SESSION_ID,
+            )
+            try:
+                hook = credence_hooks.on_pre_tool_call
+                block = hook("terminal", {})
+                self.assertIsNotNone(
+                    block, f"{platform or source} must not be the machine Owner")
+                promote = hook("credence_promote", {})
+                self.assertEqual(promote.get("action"), "block",
+                                 f"{platform or source} must not promote")
+                self.assertIn("Only the Owner", str(promote.get("message", "")))
+            finally:
+                from gateway.session_context import clear_session_vars
+                clear_session_vars(tokens)
+
+    def test_group_chat_id_is_not_an_owner_coordinate(self):
+        """Review item 3, pinned: the chat ID counts only in direct messages —
+        a group chat carrying the Owner's listed group ID must not make the
+        group's members the Owner."""
+        try:
+            from gateway.session_context import set_session_vars
+        except ImportError:
+            self.skipTest("gateway.session_context not importable here")
+        tokens = set_session_vars(
+            platform="telegram", chat_id=self.OWNER_CHAT, chat_type="group",
+            user_id="h:ffff1111",
+            session_key="agent:main:telegram:group:xyz", session_id=self.SESSION_ID,
+            actor_id="h:ffff1111", async_delivery=True,
+        )
+        try:
+            hook = credence_hooks.on_pre_tool_call
+            block = hook("terminal", {})
+            self.assertIsNotNone(
+                block, "a group member must not ride the Owner's listed chat ID")
+            self.assertEqual(level_of("telegram:5393795759"), OWNER,
+                             "the configured Owner key itself still resolves")
+        finally:
+            from gateway.session_context import clear_session_vars
+            clear_session_vars(tokens)
+
+    def test_dm_chat_id_still_counts_as_owner_coordinate(self):
+        """The fix must not overcorrect: a DM session with the Owner's listed
+        chat ID (and no separate user id) is still the Owner."""
+        tokens = self._bind_session(self.OWNER_CHAT, user_id="")
+        try:
+            hook = credence_hooks.on_pre_tool_call
+            self.assertIsNone(hook("terminal", {}), "DM owner chat passes")
         finally:
             from gateway.session_context import clear_session_vars
             clear_session_vars(tokens)

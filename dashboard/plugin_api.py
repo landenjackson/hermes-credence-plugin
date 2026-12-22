@@ -36,6 +36,6 @@ def trust_snapshot() -> dict:
 
 
 def _owner_setting() -> str:
-    from credence_core import config_owner_setting
+    from credence_core import owner_platform_user
 
-    return config_owner_setting()
+    return owner_platform_user()

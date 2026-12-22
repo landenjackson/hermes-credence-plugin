@@ -57,9 +57,9 @@ hermes plugins install credence
 Set the Owner (the one identity that can promote):
 
 ```bash
-hermes config set credence.owner_platform_user "telegram:12345678"
+hermes config set plugins.entries.credence.settings.owner_platform_user "telegram:12345678"
 # comma-separated keys are accepted — e.g. hashed user id AND numeric chat id:
-# hermes config set credence.owner_platform_user "telegram:h:ab12cd34,telegram:12345678"
+# hermes config set plugins.entries.credence.settings.owner_platform_user "telegram:h:ab12cd34,telegram:12345678"
 ```
 
 CLI/TUI/Desktop sessions (you at the keyboard) are always Owner.

@@ -25,6 +25,13 @@ def _json(payload: dict) -> str:
 def credence_status(args: dict) -> str:
     snap = credence_core.snapshot()
     caller = credence_core.resolve_caller()
+    own_keys = {caller["user_key"]} | set(caller.get("candidates") or [])
+    # Privacy (review 2026-12-22, item 5): a caller sees only their own entry
+    # — never another user's ID, level or strikes. The Owner reads the store
+    # directly (plugin-data/credence/credence.db) when they need the roster.
+    snap["identities"] = [
+        i for i in snap.get("identities", []) if i.get("user_key") in own_keys
+    ] if caller.get("user_key") else []
     snap["caller"] = {
         "user_key": caller["user_key"],
         "local": caller["local"],
